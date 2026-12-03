@@ -415,3 +415,151 @@ fn strict_router_fails_missing_risk_metadata_on_mutation() {
     let err = EndpointRouter::from_agent_gateway_strict(&gateway).unwrap_err();
     assert_eq!(err.code, "risk_missing");
 }
+
+#[test]
+fn command_wrappers_enforce_record_permissions_before_execution() {
+    for (step, access) in [
+        ("create", "create"),
+        ("query", "read"),
+        ("find_one", "read"),
+        ("update_where", "update"),
+        ("delete_where", "delete"),
+    ] {
+        let mut pack = runtime_pack("landlord", "0.1.0");
+        pack.record_access.insert(
+            "Tenant".to_string(),
+            RecordAccessPolicy {
+                read: Some(role_auth(&["reader"], &[])),
+                create: Some(role_auth(&["writer"], &[])),
+                update: Some(role_auth(&["writer"], &[])),
+                delete: Some(role_auth(&["writer"], &[])),
+            },
+        );
+        let mut gateway = gateway();
+        let endpoint = &mut gateway["endpoints"][0];
+        endpoint["operation"] = json!("command");
+        endpoint["command"] = json!({"kind":"record_mutation","steps":[{"op":step,"entity":"Tenant","collection":"tenants","as":"result","input":"$input","where":{"id":"$input.id"},"set":{"name":"$input.name"}}],"return":{"ok":true}});
+        let runtime = runtime_with_gateway_and_pack(gateway, pack, PolicyEngine::default());
+        let denied = runtime
+            .invoke(invocation(
+                "tenant-a",
+                "tenant.create.low",
+                "tenant.create.low",
+                input("protected"),
+            ))
+            .unwrap();
+        assert_eq!(
+            denied.status,
+            EndpointStatus::Denied,
+            "{step} must enforce {access} permissions"
+        );
+    }
+}
+
+#[test]
+fn typed_contract_version_is_checked_when_loading_the_gateway() {
+    for version in [0, 2] {
+        let mut gateway = gateway();
+        gateway["endpoints"][0]["operation"] = json!("command");
+        gateway["endpoints"][0]["command"] =
+            json!({"steps":[{"op":"require_operation_contract","version":version}]});
+        assert!(EndpointRouter::from_agent_gateway(&gateway).is_err());
+    }
+}
+
+#[test]
+fn single_record_contracts_reject_ambiguous_matches_before_mutating() {
+    let mut gateway = gateway();
+    let template = gateway["endpoints"][0].clone();
+    for (id, command) in [
+        (
+            "unique-read",
+            json!({"kind":"record_query","steps":[{"op":"find_one","as":"record","entity":"Tenant","collection":"tenants","where":{"name":input("seed")["name"]},"required":true,"unique":true}],"return":{"record":"$steps.record"}}),
+        ),
+        (
+            "unique-update",
+            json!({"kind":"record_mutation","steps":[{"op":"update_where","as":"updated","entity":"Tenant","collection":"tenants","where":{"name":input("seed")["name"]},"set":{"active":false},"required":true}],"return":{"records":"$steps.updated.records"}}),
+        ),
+        (
+            "inspect",
+            json!({"kind":"record_query","steps":[{"op":"query","as":"all","entity":"Tenant","collection":"tenants"}],"return":{"records":"$steps.all.records"}}),
+        ),
+    ] {
+        let mut endpoint = template.clone();
+        endpoint["endpoint_id"] = json!(id);
+        endpoint["operation_id"] = json!(id);
+        endpoint["path"] = json!(format!("/{id}"));
+        endpoint["operation"] = json!("command");
+        endpoint["command"] = command;
+        gateway["endpoints"].as_array_mut().unwrap().push(endpoint);
+    }
+    let runtime = runtime_with_gateway_and_pack(
+        gateway,
+        runtime_pack("landlord", "0.1.0"),
+        PolicyEngine::default(),
+    );
+    for id in ["one", "two"] {
+        runtime
+            .invoke(invocation(
+                "tenant-a",
+                "tenant.create.low",
+                "tenant.create.low",
+                input(id),
+            ))
+            .unwrap();
+    }
+    for id in ["unique-read", "unique-update"] {
+        let error = runtime
+            .invoke(invocation("tenant-a", id, id, input("ignored")))
+            .unwrap_err();
+        assert_eq!(error.code, "command_record_not_unique");
+    }
+    let records = runtime
+        .invoke(invocation(
+            "tenant-a",
+            "inspect",
+            "inspect",
+            input("ignored"),
+        ))
+        .unwrap();
+    let records = records.output["result"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .all(|record| record["data"]["active"] == true && record["version"] == 1)
+    );
+}
+
+#[test]
+fn literal_and_default_expressions_are_versioned_and_keep_legacy_data_intact() {
+    for versioned in [false, true] {
+        let mut gateway = gateway();
+        let endpoint = &mut gateway["endpoints"][0];
+        endpoint["operation"] = json!("command");
+        endpoint["command"] = json!({"steps":if versioned{json!([{"op":"require_operation_contract","version":1}])}else{json!([])},"return":{"payload":{"literal":"literal text"},"empty":{"default":["", "fallback"]},"disabled":{"default":[false,true]}}});
+        let runtime = runtime_with_gateway_and_pack(
+            gateway,
+            runtime_pack("landlord", "0.1.0"),
+            PolicyEngine::default(),
+        );
+        let output = runtime
+            .invoke(invocation(
+                "tenant-a",
+                "tenant.create.low",
+                "tenant.create.low",
+                input("literal"),
+            ))
+            .unwrap()
+            .output["result"]
+            .clone();
+        if versioned {
+            assert_eq!(output["payload"], "literal text");
+            assert_eq!(output["empty"], "");
+            assert_eq!(output["disabled"], false);
+        } else {
+            assert_eq!(output["payload"], json!({"literal":"literal text"}));
+            assert_eq!(output["empty"], json!({"default":["","fallback"]}));
+        }
+    }
+}

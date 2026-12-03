@@ -125,6 +125,9 @@ pub struct CommandUniqueConstraint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "op")]
 pub enum CommandStep {
+    RequireOperationContract {
+        version: u32,
+    },
     Create {
         #[serde(default, rename = "as")]
         as_name: Option<String>,
@@ -155,6 +158,8 @@ pub enum CommandStep {
         r#where: Value,
         #[serde(default)]
         set: Value,
+        #[serde(default)]
+        required: bool,
     },
     IncrementWhere {
         #[serde(default, rename = "as")]
@@ -179,6 +184,14 @@ pub enum CommandStep {
         r#where: Value,
         #[serde(default)]
         order_by: Vec<CommandOrderBy>,
+        #[serde(default)]
+        select: Vec<String>,
+        #[serde(default)]
+        project: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<Value>,
     },
     FindOne {
         #[serde(default, rename = "as")]
@@ -191,6 +204,8 @@ pub enum CommandStep {
         r#where: Value,
         #[serde(default)]
         required: bool,
+        #[serde(default)]
+        unique: bool,
     },
     EmitEvent {
         #[serde(default, rename = "as")]
