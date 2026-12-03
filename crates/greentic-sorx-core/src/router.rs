@@ -364,6 +364,16 @@ fn parse_command_step(value: &Value, path: &str) -> SorxResult<CommandStep> {
             SorxError::at_path("invalid_gateway", "command step is missing op/type", path)
         })?;
     match op.as_str() {
+        "require_operation_contract" => {
+            if object.get("version").and_then(Value::as_u64) != Some(1) {
+                return Err(SorxError::at_path(
+                    "unsupported_operation_contract",
+                    "unsupported typed operation contract version",
+                    format!("{path}.version"),
+                ));
+            }
+            Ok(CommandStep::RequireOperationContract { version: 1 })
+        }
         "create" => Ok(CommandStep::Create {
             as_name: string_field(value, "as"),
             when: object.get("when").cloned(),
@@ -386,6 +396,10 @@ fn parse_command_step(value: &Value, path: &str) -> SorxResult<CommandStep> {
                 .unwrap_or_else(|| Value::Object(Default::default())),
         }),
         "update_where" => Ok(CommandStep::UpdateWhere {
+            required: object
+                .get("required")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             as_name: string_field(value, "as"),
             when: object.get("when").cloned(),
             entity: string_field(value, "entity"),
@@ -417,6 +431,34 @@ fn parse_command_step(value: &Value, path: &str) -> SorxResult<CommandStep> {
                 .unwrap_or_else(|| Value::Object(Default::default())),
         }),
         "query" => Ok(CommandStep::Query {
+            project: object
+                .get("project")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| {
+                    SorxError::at_path(
+                        "invalid_gateway",
+                        format!("query project must map output names to source fields: {error}"),
+                        format!("{path}.project"),
+                    )
+                })?
+                .unwrap_or_default(),
+            select: object
+                .get("select")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| {
+                    SorxError::at_path(
+                        "invalid_gateway",
+                        format!("query select must contain field names: {error}"),
+                        format!("{path}.select"),
+                    )
+                })?
+                .unwrap_or_default(),
+            limit: object.get("limit").cloned(),
+            offset: object.get("offset").cloned(),
             as_name: string_field(value, "as"),
             when: object.get("when").cloned(),
             entity: string_field(value, "entity"),
@@ -441,6 +483,10 @@ fn parse_command_step(value: &Value, path: &str) -> SorxResult<CommandStep> {
                 .unwrap_or_default(),
         }),
         "find_one" | "query_one" => Ok(CommandStep::FindOne {
+            unique: object
+                .get("unique")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             as_name: string_field(value, "as"),
             when: object.get("when").cloned(),
             entity: string_field(value, "entity"),

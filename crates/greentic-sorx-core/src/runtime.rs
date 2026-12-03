@@ -634,47 +634,63 @@ impl SorxRuntime {
         {
             return Some(reason);
         }
-        let record = endpoint.entity.as_deref()?;
-        self.record_authorization_denial(record, &endpoint.operation, invocation)
+        let default_record = endpoint.entity.as_deref().unwrap_or("");
+        let mut accesses = Vec::new();
+        match &endpoint.operation {
+            OperationKind::Command(spec) => {
+                command_record_accesses(&spec.steps, default_record, &mut accesses)
+            }
+            operation => {
+                accesses.push((default_record.to_string(), operation_access_name(operation)))
+            }
+        }
+        accesses.sort_unstable();
+        accesses.dedup();
+        for (record, operation) in accesses {
+            if let Some(reason) = self.record_access_denial(&record, operation, invocation) {
+                return Some(reason);
+            }
+        }
+        None
     }
 
-    /// The same record authorization gate for endpoint and native model CRUD.
-    /// Native manager operations must not bypass record policies/conditions.
+    /// Shared authorization for native manager CRUD and command operations.
     pub fn record_authorization_denial(
         &self,
         record: &str,
         operation: &OperationKind,
         invocation: &EndpointInvocation,
     ) -> Option<String> {
+        self.record_access_denial(record, operation_access_name(operation), invocation)
+    }
+
+    fn record_access_denial(
+        &self,
+        record: &str,
+        operation: &str,
+        invocation: &EndpointInvocation,
+    ) -> Option<String> {
         let access = self.pack.record_access.get(record)?;
         let auth = match operation {
-            OperationKind::Get | OperationKind::Query => access.read.as_ref(),
-            OperationKind::Create => access.create.as_ref(),
-            OperationKind::Update => access.update.as_ref(),
-            OperationKind::Delete => access.delete.as_ref(),
-            OperationKind::Command(_) => None,
-        };
-        if let Some(auth) = auth
-            && !authorization_matches(auth, &invocation.caller.roles)
-        {
+            "read" => access.read.as_ref(),
+            "create" => access.create.as_ref(),
+            "update" => access.update.as_ref(),
+            "delete" => access.delete.as_ref(),
+            _ => None,
+        }?;
+        if !authorization_matches(auth, &invocation.caller.roles) {
             return Some(format!(
-                "record `{record}` {} access roles did not match principal",
-                operation_access_name(operation)
+                "record `{record}` {operation} access roles did not match principal"
             ));
         }
-        if let Some(auth) = auth
-            && let Some(reason) = self.authorization_policy_denial(
-                auth,
-                AuthorizationPolicyResource::Record {
-                    record: record.to_string(),
-                },
-                operation_access_name(operation),
-                invocation,
-            )
-        {
-            return Some(reason);
-        }
-        None
+        self.authorization_policy_denial(
+            auth,
+            AuthorizationPolicyResource::Record {
+                record: record.to_string(),
+            },
+            operation,
+            invocation,
+        )
     }
 
     fn authorization_policy_denial(
@@ -787,6 +803,16 @@ impl SorxRuntime {
                 "steps": step_outputs
             })
         };
+        if let Some(schema) = &endpoint.output_schema {
+            validate_schema(schema, &result, "").map_err(|mut error| {
+                error.code = "invalid_output".to_string();
+                error.message = format!(
+                    "command result violates its output contract: {}",
+                    error.message
+                );
+                error
+            })?;
+        }
         Ok(EndpointResult {
             status: EndpointStatus::Ok,
             output: canonical_to_view(
@@ -828,8 +854,16 @@ impl SorxRuntime {
                 collection,
                 r#where,
             } => {
+                let dynamic_entity = entity
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with('$'));
                 let entity =
                     resolve_step_string(entity, command)?.unwrap_or_else(|| binding.entity.clone());
+                if dynamic_entity
+                    && let Some(reason) = self.record_access_denial(&entity, "delete", invocation)
+                {
+                    return Err(SorxError::new("authorization_denied", reason));
+                }
                 let collection = resolve_step_string(collection, command)?
                     .unwrap_or_else(|| binding.collection.clone());
                 let filter = command.resolve_value(r#where)?;
@@ -869,6 +903,18 @@ impl SorxRuntime {
                     }),
                 ))
             }
+            CommandStep::RequireOperationContract { version } => {
+                if *version != 1 {
+                    return Err(SorxError::new(
+                        "unsupported_operation_contract",
+                        "unsupported typed operation contract version",
+                    ));
+                }
+                Ok((
+                    None,
+                    json!({"op":"require_operation_contract","version":version}),
+                ))
+            }
             CommandStep::Create {
                 as_name,
                 when: _,
@@ -876,8 +922,16 @@ impl SorxRuntime {
                 collection,
                 input,
             } => {
+                let dynamic_entity = entity
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with('$'));
                 let entity =
                     resolve_step_string(entity, command)?.unwrap_or_else(|| binding.entity.clone());
+                if dynamic_entity
+                    && let Some(reason) = self.record_access_denial(&entity, "create", invocation)
+                {
+                    return Err(SorxError::new("authorization_denied", reason));
+                }
                 let collection = resolve_step_string(collection, command)?
                     .unwrap_or_else(|| binding.collection.clone());
                 let input_template = input.as_ref().unwrap_or(&invocation.input);
@@ -943,9 +997,18 @@ impl SorxRuntime {
                 collection,
                 r#where,
                 set,
+                required,
             } => {
+                let dynamic_entity = entity
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with('$'));
                 let entity =
                     resolve_step_string(entity, command)?.unwrap_or_else(|| binding.entity.clone());
+                if dynamic_entity
+                    && let Some(reason) = self.record_access_denial(&entity, "update", invocation)
+                {
+                    return Err(SorxError::new("authorization_denied", reason));
+                }
                 let collection = resolve_step_string(collection, command)?
                     .unwrap_or_else(|| binding.collection.clone());
                 let filter = command.resolve_value(r#where)?;
@@ -958,6 +1021,18 @@ impl SorxRuntime {
                     filter,
                     order_by: Vec::new(),
                 })?;
+                if *required && records.records.is_empty() {
+                    return Err(SorxError::new(
+                        "command_record_not_found",
+                        "required mutation record was not found",
+                    ));
+                }
+                if *required && records.records.len() != 1 {
+                    return Err(SorxError::new(
+                        "command_record_not_unique",
+                        "required single-record mutation matched more than one record",
+                    ));
+                }
                 let mut updated_records = Vec::new();
                 let mut affected_ids = Vec::new();
                 for record in records.records {
@@ -1025,8 +1100,16 @@ impl SorxRuntime {
                 r#where,
                 increments,
             } => {
+                let dynamic_entity = entity
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with('$'));
                 let entity =
                     resolve_step_string(entity, command)?.unwrap_or_else(|| binding.entity.clone());
+                if dynamic_entity
+                    && let Some(reason) = self.record_access_denial(&entity, "update", invocation)
+                {
+                    return Err(SorxError::new("authorization_denied", reason));
+                }
                 let collection = resolve_step_string(collection, command)?
                     .unwrap_or_else(|| binding.collection.clone());
                 let filter = command.resolve_value(r#where)?;
@@ -1083,9 +1166,21 @@ impl SorxRuntime {
                 collection,
                 r#where,
                 order_by,
+                select,
+                project,
+                limit,
+                offset,
             } => {
+                let dynamic_entity = entity
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with('$'));
                 let entity =
                     resolve_step_string(entity, command)?.unwrap_or_else(|| binding.entity.clone());
+                if dynamic_entity
+                    && let Some(reason) = self.record_access_denial(&entity, "read", invocation)
+                {
+                    return Err(SorxError::new("authorization_denied", reason));
+                }
                 let collection = resolve_step_string(collection, command)?
                     .unwrap_or_else(|| binding.collection.clone());
                 let filter = command.resolve_value(r#where)?;
@@ -1096,13 +1191,59 @@ impl SorxRuntime {
                     filter,
                     order_by: command_order_by(order_by),
                 })?;
+                // Page and total share the exact same provider query and predicates.
+                let total = records.records.len();
+                let limit = command_page_size(command, limit.as_ref(), total, "limit")?;
+                let offset = command_page_size(command, offset.as_ref(), 0, "offset")?;
+                let page = records
+                    .records
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .collect::<Vec<_>>();
+                let items = page
+                    .iter()
+                    .map(|record| {
+                        if !project.is_empty() {
+                            Value::Object(
+                                project
+                                    .iter()
+                                    .map(|(name, source)| {
+                                        (
+                                            name.clone(),
+                                            record.data.get(source).cloned().unwrap_or(Value::Null),
+                                        )
+                                    })
+                                    .collect(),
+                            )
+                        } else if select.is_empty() {
+                            record.data.clone()
+                        } else {
+                            Value::Object(
+                                select
+                                    .iter()
+                                    .map(|name| {
+                                        (
+                                            name.clone(),
+                                            record.data.get(name).cloned().unwrap_or(Value::Null),
+                                        )
+                                    })
+                                    .collect(),
+                            )
+                        }
+                    })
+                    .collect::<Vec<_>>();
                 Ok((
                     as_name.clone(),
                     json!({
                         "op": "query",
                         "collection": collection,
-                        "count": records.records.len(),
-                        "records": records.records
+                        "count": total,
+                        "total": total,
+                        "limit": limit,
+                        "offset": offset,
+                        "items": items,
+                        "records": page
                     }),
                 ))
             }
@@ -1113,9 +1254,18 @@ impl SorxRuntime {
                 collection,
                 r#where,
                 required,
+                unique,
             } => {
+                let dynamic_entity = entity
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with('$'));
                 let entity =
                     resolve_step_string(entity, command)?.unwrap_or_else(|| binding.entity.clone());
+                if dynamic_entity
+                    && let Some(reason) = self.record_access_denial(&entity, "read", invocation)
+                {
+                    return Err(SorxError::new("authorization_denied", reason));
+                }
                 let collection = resolve_step_string(collection, command)?
                     .unwrap_or_else(|| binding.collection.clone());
                 let filter = command.resolve_value(r#where)?;
@@ -1126,6 +1276,12 @@ impl SorxRuntime {
                     filter,
                     order_by: Vec::new(),
                 })?;
+                if *unique && records.records.len() > 1 {
+                    return Err(SorxError::new(
+                        "command_record_not_unique",
+                        "required unique lookup matched more than one record",
+                    ));
+                }
                 let record = records.records.into_iter().next();
                 if *required && record.is_none() {
                     return Err(SorxError::new(
@@ -1432,6 +1588,8 @@ fn collect_command_records(output: &Value, records: &mut Vec<Value>) {
 
 fn step_when(step: &CommandStep) -> Option<&Value> {
     match step {
+        CommandStep::RequireOperationContract { .. } => None,
+
         CommandStep::Create { when, .. }
         | CommandStep::DeleteWhere { when, .. }
         | CommandStep::UpdateWhere { when, .. }
@@ -1445,6 +1603,8 @@ fn step_when(step: &CommandStep) -> Option<&Value> {
 
 fn step_as_name(step: &CommandStep) -> Option<&String> {
     match step {
+        CommandStep::RequireOperationContract { .. } => None,
+
         CommandStep::Create { as_name, .. }
         | CommandStep::DeleteWhere { as_name, .. }
         | CommandStep::UpdateWhere { as_name, .. }
@@ -1458,6 +1618,7 @@ fn step_as_name(step: &CommandStep) -> Option<&String> {
 
 fn skipped_step_output(step: &CommandStep) -> Value {
     let op = match step {
+        CommandStep::RequireOperationContract { .. } => "require_operation_contract",
         CommandStep::Create { .. } => "create",
         CommandStep::DeleteWhere { .. } => "delete_where",
         CommandStep::UpdateWhere { .. } => "update_where",
@@ -1584,6 +1745,7 @@ struct CommandExecutionContext<'a> {
     item: Option<Value>,
     index: Option<usize>,
     now: Value,
+    operation_contract_v1: bool,
     nonce: u64,
 }
 
@@ -1599,6 +1761,7 @@ impl<'a> CommandExecutionContext<'a> {
             item: None,
             index: None,
             now: Value::String(now_string()),
+            operation_contract_v1: matches!(&endpoint.operation,OperationKind::Command(spec) if spec.steps.iter().any(|step|matches!(step,CommandStep::RequireOperationContract{version:1}))),
             nonce: GENERATED_NONCE.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -1637,6 +1800,20 @@ impl<'a> CommandExecutionContext<'a> {
                 .collect::<SorxResult<Vec<_>>>()
                 .map(Value::Array),
             Value::Object(object) => {
+                if self.operation_contract_v1 && object.len() == 1 {
+                    if let Some(literal) = object.get("literal") {
+                        return Ok(literal.clone());
+                    }
+                    if let Some(values) = object.get("default").and_then(Value::as_array) {
+                        for value in values {
+                            let resolved = self.resolve_optional_value(value)?;
+                            if !resolved.is_null() {
+                                return Ok(resolved);
+                            }
+                        }
+                        return Ok(Value::Null);
+                    }
+                }
                 if let Some(values) = object.get("coalesce").and_then(Value::as_array) {
                     for value in values {
                         let resolved = self.resolve_optional_value(value)?;
@@ -1903,10 +2080,13 @@ fn is_absent_command_value(value: &Value) -> bool {
 }
 
 fn now_string() -> String {
-    SystemTime::now()
+    let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs().to_string())
-        .unwrap_or_else(|_| "0".to_string())
+        .unwrap_or_default()
+        .as_secs();
+    chrono::DateTime::<chrono::Utc>::from_timestamp(seconds as i64, 0)
+        .expect("system time is representable")
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 fn generated_short_code(seed: &str, len: usize) -> String {
@@ -1921,20 +2101,44 @@ fn generated_short_code(seed: &str, len: usize) -> String {
         .collect()
 }
 
+fn command_page_size(
+    context: &mut CommandExecutionContext,
+    expression: Option<&Value>,
+    default: usize,
+    name: &str,
+) -> SorxResult<usize> {
+    let Some(expression) = expression else {
+        return Ok(default);
+    };
+    let value = context.resolve_optional_value(expression)?;
+    if value.is_null() {
+        return Ok(default);
+    }
+    value
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| {
+            SorxError::new(
+                "invalid_command_pagination",
+                format!("query {name} must be a non-negative integer"),
+            )
+        })
+}
+
 fn generated_uuid(seed: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(seed.as_bytes());
     format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:02x}{:02x}-8{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         digest[0],
         digest[1],
         digest[2],
         digest[3],
         digest[4],
         digest[5],
-        digest[6] & 0x0f,
+        (digest[6] & 0x0f) | 0x40,
         digest[7],
-        digest[8] & 0x3f,
+        (digest[8] & 0x3f) | 0x80,
         digest[9],
         digest[10],
         digest[11],
@@ -1964,20 +2168,80 @@ fn rename_object_fields(
 }
 
 fn validate_schema(schema: &Value, value: &Value, path: &str) -> SorxResult<()> {
-    if let Some(expected) = schema.get("type").and_then(Value::as_str) {
-        let valid = match expected {
-            "object" => value.is_object(),
-            "array" => value.is_array(),
-            "string" => value.is_string(),
-            "boolean" => value.is_boolean(),
-            "integer" => value.as_i64().is_some(),
-            "number" => value.as_f64().is_some(),
-            _ => true,
+    let matches_type = |expected: &str| match expected {
+        "null" => value.is_null(),
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" | "email" | "url" | "uuid" | "date" | "time" | "datetime" | "timestamp" => {
+            value.is_string()
+        }
+        "boolean" | "bool" => value.is_boolean(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" | "decimal" | "float" => value.is_number(),
+        _ => false,
+    };
+    if let Some(expected) = schema.get("type") {
+        let valid = if let Some(expected) = expected.as_str() {
+            matches_type(expected)
+        } else if let Some(types) = expected.as_array() {
+            types.iter().filter_map(Value::as_str).any(matches_type)
+        } else {
+            false
         };
         if !valid {
             return Err(SorxError::at_path(
                 "invalid_input",
                 format!("expected {expected}"),
+                display_path(path),
+            ));
+        }
+    }
+    if let (Some(items), Some(values)) = (schema.get("items"), value.as_array()) {
+        for (index, item) in values.iter().enumerate() {
+            validate_schema(items, item, &join_path(path, &index.to_string()))?;
+        }
+    }
+    if schema.get("additionalProperties").and_then(Value::as_bool) == Some(false)
+        && let (Some(properties), Some(object)) = (
+            schema.get("properties").and_then(Value::as_object),
+            value.as_object(),
+        )
+    {
+        for key in object.keys() {
+            if !properties.contains_key(key) {
+                return Err(SorxError::at_path(
+                    "invalid_input",
+                    "undeclared field",
+                    join_path(path, key),
+                ));
+            }
+        }
+    }
+    if let Some(text) = value.as_str() {
+        let valid = match schema.get("format").and_then(Value::as_str) {
+            Some("uuid") => {
+                text.len() == 36
+                    && text.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+                    && text.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
+            }
+            Some("date-time") => chrono::DateTime::parse_from_rfc3339(text).is_ok(),
+            Some("date") => chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok(),
+            Some("email") => email_address::EmailAddress::is_valid(text),
+            Some("uri") => {
+                url::Url::parse(text).is_ok()
+                    && !text.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            }
+            Some("time") => {
+                chrono::NaiveTime::parse_from_str(text, "%H:%M:%S%.f").is_ok()
+                    || chrono::NaiveTime::parse_from_str(text, "%H:%M").is_ok()
+                    || chrono::DateTime::parse_from_rfc3339(&format!("2000-01-01T{text}")).is_ok()
+            }
+            _ => true,
+        };
+        if !valid {
+            return Err(SorxError::at_path(
+                "invalid_input",
+                "value does not match declared format",
                 display_path(path),
             ));
         }
@@ -2117,6 +2381,35 @@ fn authorization_matches(auth: &AuthorizationRequirement, principal_roles: &[Str
     any_ok && all_ok
 }
 
+fn command_record_accesses(
+    steps: &[CommandStep],
+    default_record: &str,
+    accesses: &mut Vec<(String, &'static str)>,
+) {
+    for step in steps {
+        let (entity, operation) = match step {
+            CommandStep::Create { entity, .. } => (entity, "create"),
+            CommandStep::DeleteWhere { entity, .. } => (entity, "delete"),
+            CommandStep::UpdateWhere { entity, .. }
+            | CommandStep::IncrementWhere { entity, .. } => (entity, "update"),
+            CommandStep::Query { entity, .. } | CommandStep::FindOne { entity, .. } => {
+                (entity, "read")
+            }
+            CommandStep::Foreach { steps, .. } => {
+                command_record_accesses(steps, default_record, accesses);
+                continue;
+            }
+            CommandStep::EmitEvent { .. } | CommandStep::RequireOperationContract { .. } => {
+                continue;
+            }
+        };
+        let record = entity.as_deref().unwrap_or(default_record);
+        if !record.starts_with('$') {
+            accesses.push((record.to_string(), operation));
+        }
+    }
+}
+
 fn operation_access_name(operation: &OperationKind) -> &'static str {
     match operation {
         OperationKind::Get | OperationKind::Query => "read",
@@ -2175,4 +2468,67 @@ pub fn invocation(
 
 pub fn empty_object() -> Value {
     json!({})
+}
+
+#[cfg(test)]
+mod generated_uuid_tests {
+    use super::generated_uuid;
+
+    #[test]
+    fn generated_ids_are_canonical_uuid_with_version_and_variant_bits() {
+        for seed in ["create_record", "retry:1", "tenant:record:invocation"] {
+            let id = generated_uuid(seed);
+            assert_eq!(id.len(), 36, "{id}");
+            assert_eq!(
+                id.split('-').map(str::len).collect::<Vec<_>>(),
+                [8, 4, 4, 4, 12]
+            );
+            assert!(id.chars().all(|ch| ch == '-' || ch.is_ascii_hexdigit()));
+            assert_eq!(id.as_bytes()[14], b'4');
+            assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+            assert_eq!(id, generated_uuid(seed));
+        }
+        assert_ne!(generated_uuid("first"), generated_uuid("second"));
+    }
+}
+
+#[cfg(test)]
+mod schema_compatibility_tests {
+    use super::validate_schema;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_scalar_aliases_and_standard_nullable_schemas_are_compatible() {
+        for alias in [
+            "email",
+            "url",
+            "uuid",
+            "date",
+            "time",
+            "datetime",
+            "timestamp",
+        ] {
+            assert!(validate_schema(&json!({"type":alias}), &json!("value"), "").is_ok());
+            assert!(validate_schema(&json!({"type":alias}), &json!(42), "").is_err());
+        }
+        assert!(validate_schema(&json!({"type":"decimal"}), &json!(1.5), "").is_ok());
+        assert!(validate_schema(&json!({"type":"bool"}), &json!(false), "").is_ok());
+        assert!(validate_schema(&json!({"type":["string","null"]}), &json!(null), "").is_ok());
+        assert!(
+            validate_schema(
+                &json!({"type":"string","format":"email"}),
+                &json!("invalid"),
+                ""
+            )
+            .is_err()
+        );
+        assert!(
+            validate_schema(
+                &json!({"type":"string","format":"email"}),
+                &json!("user@example.com"),
+                ""
+            )
+            .is_ok()
+        );
+    }
 }

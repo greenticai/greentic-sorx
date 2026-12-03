@@ -2579,6 +2579,7 @@ name = "greentic-sorx-core"
 version = "0.3.0-dev.0"
 dependencies = [
  "chrono",
+ "email_address",
  "foundationdb",
  "greentic-types 0.5.4",
  "postgres",
@@ -2591,6 +2592,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres-rustls",
+ "url",
  "webpki-roots 1.0.7",
 ]
 
