@@ -9701,7 +9701,7 @@ mod tests {
                 "full_name": "WebChat Landlord"
             }"#,
         );
-        assert_eq!(submitted.status, 200);
+        assert_eq!(submitted.status, 200, "{}", submitted.body);
         assert_eq!(submitted.body["result"]["result"]["created_count"], 1);
 
         let card = request(

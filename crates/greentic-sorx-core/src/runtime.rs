@@ -2172,10 +2172,12 @@ fn validate_schema(schema: &Value, value: &Value, path: &str) -> SorxResult<()> 
         "null" => value.is_null(),
         "object" => value.is_object(),
         "array" => value.is_array(),
-        "string" => value.is_string(),
-        "boolean" => value.is_boolean(),
+        "string" | "email" | "url" | "uuid" | "date" | "time" | "datetime" | "timestamp" => {
+            value.is_string()
+        }
+        "boolean" | "bool" => value.is_boolean(),
         "integer" => value.is_i64() || value.is_u64(),
-        "number" => value.is_number(),
+        "number" | "decimal" | "float" => value.is_number(),
         _ => false,
     };
     if let Some(expected) = schema.get("type") {
@@ -2487,5 +2489,46 @@ mod generated_uuid_tests {
             assert_eq!(id, generated_uuid(seed));
         }
         assert_ne!(generated_uuid("first"), generated_uuid("second"));
+    }
+}
+
+#[cfg(test)]
+mod schema_compatibility_tests {
+    use super::validate_schema;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_scalar_aliases_and_standard_nullable_schemas_are_compatible() {
+        for alias in [
+            "email",
+            "url",
+            "uuid",
+            "date",
+            "time",
+            "datetime",
+            "timestamp",
+        ] {
+            assert!(validate_schema(&json!({"type":alias}), &json!("value"), "").is_ok());
+            assert!(validate_schema(&json!({"type":alias}), &json!(42), "").is_err());
+        }
+        assert!(validate_schema(&json!({"type":"decimal"}), &json!(1.5), "").is_ok());
+        assert!(validate_schema(&json!({"type":"bool"}), &json!(false), "").is_ok());
+        assert!(validate_schema(&json!({"type":["string","null"]}), &json!(null), "").is_ok());
+        assert!(
+            validate_schema(
+                &json!({"type":"string","format":"email"}),
+                &json!("invalid"),
+                ""
+            )
+            .is_err()
+        );
+        assert!(
+            validate_schema(
+                &json!({"type":"string","format":"email"}),
+                &json!("user@example.com"),
+                ""
+            )
+            .is_ok()
+        );
     }
 }
