@@ -1,3 +1,4 @@
+mod value_validation;
 use std::path::PathBuf;
 
 pub mod migration;

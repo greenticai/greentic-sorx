@@ -364,6 +364,16 @@ fn parse_command_step(value: &Value, path: &str) -> SorxResult<CommandStep> {
             SorxError::at_path("invalid_gateway", "command step is missing op/type", path)
         })?;
     match op.as_str() {
+        "validate_value" => Ok(CommandStep::ValidateValue {
+            as_name: string_field(value, "as"),
+            when: object.get("when").cloned(),
+            schema: object.get("schema").cloned().ok_or_else(|| {
+                SorxError::at_path("invalid_gateway", "validate_value requires schema", path)
+            })?,
+            value: object.get("value").cloned().ok_or_else(|| {
+                SorxError::at_path("invalid_gateway", "validate_value requires value", path)
+            })?,
+        }),
         "require_operation_contract" => {
             if object.get("version").and_then(Value::as_u64) != Some(1) {
                 return Err(SorxError::at_path(
