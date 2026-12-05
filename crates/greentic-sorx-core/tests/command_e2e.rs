@@ -600,3 +600,82 @@ fn foreach_emit_event_publishes_once_per_item() {
         item_notified_events.len()
     );
 }
+
+#[test]
+fn native_validation_uses_persisted_constraint_schema_and_typed_values() {
+    let mut gateway = gateway();
+    gateway["endpoints"].as_array_mut().unwrap().push(json!({
+        "endpoint_id":"value.check", "operation_id":"value.check", "operation":"command",
+        "method":"POST", "path":"/v1/values/check", "entity":"Record",
+        "collection":"records", "provider_binding":"store", "risk":"low",
+        "input_schema":{"type":"object","required":["id","value"],"properties":{"id":{"type":"string"}}},
+        "command":{"kind":"record_query","steps":[
+            {"op":"find_one","as":"definition","entity":"Record","collection":"records","where":{"id":"$input.id"},"required":true},
+            {"op":"validate_value","as":"checked","schema":"$steps.definition.data.name","value":"$input.value"}
+        ],"return":{"valid":"$steps.checked.valid","errors":"$steps.checked.errors"}},
+        "output_schema":{"type":"object","required":["valid","errors"],"properties":{"valid":{"type":"boolean"},"errors":{"type":"array"}}}
+    }));
+    let normalized = normalize_start_answers(&default_start_schema(), &answers(), true).unwrap();
+    let config = runtime_config_from_answers("command-e2e", &normalized.answers).unwrap();
+    let mut providers = ProviderRegistry::new();
+    providers.register_canonical_store("store", Arc::new(MemoryStoreProvider::new()));
+    let runtime = SorxRuntime::new(
+        runtime_pack("command-e2e", "0.1.0"),
+        config,
+        EndpointRouter::from_agent_gateway(&gateway).unwrap(),
+        providers,
+    );
+    let schema = json!({"type":"number","minimum":2,"maximum":10,"multipleOf":0.5}).to_string();
+    runtime
+        .invoke(invocation(
+            "tenant-a",
+            "record.create",
+            "record.create",
+            json!({"id":"definition-1","name":schema}),
+        ))
+        .unwrap();
+    for (value, valid) in [
+        (json!(2.5), true),
+        (json!(2.3), false),
+        (json!("2.5"), false),
+    ] {
+        let result = runtime
+            .invoke(invocation(
+                "tenant-a",
+                "value.check",
+                "value.check",
+                json!({"id":"definition-1","value":value}),
+            ))
+            .unwrap();
+        assert_eq!(result.output["result"]["valid"], valid);
+        assert_eq!(
+            result.output["result"]["errors"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            valid
+        );
+    }
+    // A missing definition cannot become constant success or an unbounded schema.
+    assert!(
+        runtime
+            .invoke(invocation(
+                "tenant-a",
+                "value.check",
+                "value.check",
+                json!({"id":"missing","value":2.5})
+            ))
+            .is_err()
+    );
+    // Constraint definitions remain tenant scoped.
+    assert!(
+        runtime
+            .invoke(invocation(
+                "tenant-b",
+                "value.check",
+                "value.check",
+                json!({"id":"definition-1","value":2.5})
+            ))
+            .is_err()
+    );
+}

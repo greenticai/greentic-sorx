@@ -847,6 +847,19 @@ impl SorxRuntime {
             return Ok((step_as_name(step).cloned(), skipped_step_output(step)));
         }
         match step {
+            CommandStep::ValidateValue {
+                as_name,
+                schema,
+                value,
+                ..
+            } => {
+                let schema = command.resolve_value(schema)?;
+                let value = command.resolve_value(value)?;
+                Ok((
+                    as_name.clone(),
+                    crate::value_validation::evaluate(&schema, &value)?,
+                ))
+            }
             CommandStep::DeleteWhere {
                 as_name,
                 when: _,
@@ -1590,7 +1603,8 @@ fn step_when(step: &CommandStep) -> Option<&Value> {
     match step {
         CommandStep::RequireOperationContract { .. } => None,
 
-        CommandStep::Create { when, .. }
+        CommandStep::ValidateValue { when, .. }
+        | CommandStep::Create { when, .. }
         | CommandStep::DeleteWhere { when, .. }
         | CommandStep::UpdateWhere { when, .. }
         | CommandStep::IncrementWhere { when, .. }
@@ -1605,7 +1619,8 @@ fn step_as_name(step: &CommandStep) -> Option<&String> {
     match step {
         CommandStep::RequireOperationContract { .. } => None,
 
-        CommandStep::Create { as_name, .. }
+        CommandStep::ValidateValue { as_name, .. }
+        | CommandStep::Create { as_name, .. }
         | CommandStep::DeleteWhere { as_name, .. }
         | CommandStep::UpdateWhere { as_name, .. }
         | CommandStep::IncrementWhere { as_name, .. }
@@ -1619,6 +1634,7 @@ fn step_as_name(step: &CommandStep) -> Option<&String> {
 fn skipped_step_output(step: &CommandStep) -> Value {
     let op = match step {
         CommandStep::RequireOperationContract { .. } => "require_operation_contract",
+        CommandStep::ValidateValue { .. } => "validate_value",
         CommandStep::Create { .. } => "create",
         CommandStep::DeleteWhere { .. } => "delete_where",
         CommandStep::UpdateWhere { .. } => "update_where",
@@ -2399,7 +2415,9 @@ fn command_record_accesses(
                 command_record_accesses(steps, default_record, accesses);
                 continue;
             }
-            CommandStep::EmitEvent { .. } | CommandStep::RequireOperationContract { .. } => {
+            CommandStep::ValidateValue { .. }
+            | CommandStep::EmitEvent { .. }
+            | CommandStep::RequireOperationContract { .. } => {
                 continue;
             }
         };
