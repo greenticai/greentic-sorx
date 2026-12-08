@@ -1260,6 +1260,29 @@ impl SorxRuntime {
                     }),
                 ))
             }
+            CommandStep::Calculate { as_name, value, .. } => {
+                let item = command.item.clone();
+                let index = command.index.unwrap_or(0);
+                let value = crate::command_calculation::evaluate(
+                    value,
+                    item.as_ref(),
+                    index,
+                    &mut |reference| command.resolve_value(&Value::String(reference.to_owned())),
+                )?;
+                Ok((as_name.clone(), json!({"value":value})))
+            }
+            CommandStep::TraverseGraph { as_name, graph, .. } => {
+                let edges = command.resolve_value(&graph.edges)?;
+                let start = command.resolve_value(&graph.start)?;
+                let target = graph
+                    .target
+                    .as_ref()
+                    .map(|value| command.resolve_value(value))
+                    .transpose()?;
+                let result =
+                    crate::command_graph::traverse(&edges, &start, target.as_ref(), graph)?;
+                Ok((as_name.clone(), result))
+            }
             CommandStep::FindOne {
                 as_name,
                 when: _,
@@ -1611,6 +1634,8 @@ fn step_when(step: &CommandStep) -> Option<&Value> {
         | CommandStep::Query { when, .. }
         | CommandStep::FindOne { when, .. }
         | CommandStep::EmitEvent { when, .. }
+        | CommandStep::Calculate { when, .. }
+        | CommandStep::TraverseGraph { when, .. }
         | CommandStep::Foreach { when, .. } => when.as_ref(),
     }
 }
@@ -1627,6 +1652,8 @@ fn step_as_name(step: &CommandStep) -> Option<&String> {
         | CommandStep::Query { as_name, .. }
         | CommandStep::FindOne { as_name, .. }
         | CommandStep::EmitEvent { as_name, .. }
+        | CommandStep::Calculate { as_name, .. }
+        | CommandStep::TraverseGraph { as_name, .. }
         | CommandStep::Foreach { as_name, .. } => as_name.as_ref(),
     }
 }
@@ -1642,6 +1669,8 @@ fn skipped_step_output(step: &CommandStep) -> Value {
         CommandStep::Query { .. } => "query",
         CommandStep::FindOne { .. } => "find_one",
         CommandStep::EmitEvent { .. } => "emit_event",
+        CommandStep::Calculate { .. } => "calculate",
+        CommandStep::TraverseGraph { .. } => "traverse_graph",
         CommandStep::Foreach { .. } => "foreach",
     };
     json!({ "op": op, "skipped": true })
@@ -1875,9 +1904,17 @@ impl<'a> CommandExecutionContext<'a> {
         };
         match when {
             Value::Bool(value) => Ok(*value),
-            Value::String(_) => Ok(!is_absent_command_value(
-                &self.resolve_optional_value(when)?,
-            )),
+            Value::String(reference) => {
+                let value = self.resolve_optional_value(when)?;
+                let calculated = reference
+                    .strip_prefix("$steps.")
+                    .and_then(|tail| tail.split_once('.'))
+                    .is_some_and(|(_, path)| path == "value" || path.starts_with("value."));
+                match value {
+                    Value::Bool(value) if calculated => Ok(value),
+                    value => Ok(!is_absent_command_value(&value)),
+                }
+            }
             Value::Object(object) => {
                 if let Some(value) = object.get("present") {
                     return Ok(!is_absent_command_value(
@@ -2417,6 +2454,8 @@ fn command_record_accesses(
             }
             CommandStep::ValidateValue { .. }
             | CommandStep::EmitEvent { .. }
+            | CommandStep::Calculate { .. }
+            | CommandStep::TraverseGraph { .. }
             | CommandStep::RequireOperationContract { .. } => {
                 continue;
             }
