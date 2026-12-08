@@ -2582,6 +2582,7 @@ dependencies = [
  "email_address",
  "foundationdb",
  "greentic-types 0.5.4",
+ "jsonschema 0.30.0",
  "postgres",
  "r2d2",
  "r2d2_postgres",

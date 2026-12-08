@@ -26,6 +26,7 @@ serde_json.workspace = true
 sha2.workspace = true
 email_address = "0.2"
 url = "2"
+jsonschema = { version = "0.30", default-features = false }
 foundationdb = { version = "0.9", features = ["fdb-7_3"], optional = true }
 tokio = { version = "1", features = ["rt", "rt-multi-thread"], optional = true }
 postgres = { version = "0.19", optional = true }

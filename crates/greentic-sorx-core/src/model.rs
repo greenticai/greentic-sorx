@@ -140,6 +140,15 @@ pub enum CommandStep {
         #[serde(flatten)]
         graph: crate::GraphTraversalSpec,
     },
+    /// Evaluate a typed value against a literal or dynamically resolved JSON Schema.
+    ValidateValue {
+        #[serde(default, rename = "as")]
+        as_name: Option<String>,
+        #[serde(default)]
+        when: Option<Value>,
+        schema: Value,
+        value: Value,
+    },
     RequireOperationContract {
         version: u32,
     },
