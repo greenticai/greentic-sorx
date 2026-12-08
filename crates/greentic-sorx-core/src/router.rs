@@ -364,6 +364,19 @@ fn parse_command_step(value: &Value, path: &str) -> SorxResult<CommandStep> {
             SorxError::at_path("invalid_gateway", "command step is missing op/type", path)
         })?;
     match op.as_str() {
+        "calculate" | "traverse_graph" => {
+            let parsed: CommandStep = serde_json::from_value(value.clone()).map_err(|error| {
+                SorxError::at_path(
+                    "invalid_gateway",
+                    format!("Invalid derived command: {error}"),
+                    path,
+                )
+            })?;
+            if let CommandStep::TraverseGraph { graph, .. } = &parsed {
+                graph.validate()?;
+            }
+            Ok(parsed)
+        }
         "require_operation_contract" => {
             if object.get("version").and_then(Value::as_u64) != Some(1) {
                 return Err(SorxError::at_path(

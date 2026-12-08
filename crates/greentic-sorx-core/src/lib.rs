@@ -5,6 +5,9 @@ pub use migration::{
     CompatibilityMigration, CompatibilityMode, LocalMigrationLedger, MigrationBackfill,
     MigrationLedger, MigrationOutcome, apply_pending_migrations, parse_pack_migrations,
 };
+mod command_calculation;
+mod command_graph;
+pub use command_graph::{GraphDirection, GraphTraversalSpec};
 mod approval;
 mod audit;
 mod business_events;

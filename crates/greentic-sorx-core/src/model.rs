@@ -125,6 +125,21 @@ pub struct CommandUniqueConstraint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "op")]
 pub enum CommandStep {
+    Calculate {
+        #[serde(default, rename = "as")]
+        as_name: Option<String>,
+        #[serde(default)]
+        when: Option<Value>,
+        value: Value,
+    },
+    TraverseGraph {
+        #[serde(default, rename = "as")]
+        as_name: Option<String>,
+        #[serde(default)]
+        when: Option<Value>,
+        #[serde(flatten)]
+        graph: crate::GraphTraversalSpec,
+    },
     RequireOperationContract {
         version: u32,
     },

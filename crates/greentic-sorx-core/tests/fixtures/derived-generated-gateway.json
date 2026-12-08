@@ -1,0 +1,342 @@
+{
+  "schema": "greentic.sorla.agent-gateway.v1",
+  "package": {
+    "name": "derived-graph-example",
+    "version": "0.1.0",
+    "ir_version": "0.1",
+    "ir_hash": "40222cd1cd5e30a6b3128e80a1a2d27109f88fc1eb725550aaf687a20ffead3d"
+  },
+  "record_hierarchy": [
+    {
+      "record": "edge",
+      "main": true
+    }
+  ],
+  "endpoints": [
+    {
+      "id": "create_edge",
+      "endpoint_id": "create_edge",
+      "operation_id": "create_edge",
+      "operation": "command",
+      "command": {
+        "action": "create_edge",
+        "collection": "edges",
+        "entity": "edge",
+        "input_schema": {
+          "properties": {
+            "capacity": {
+              "type": "integer"
+            },
+            "destination": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "source",
+            "destination",
+            "capacity"
+          ],
+          "type": "object"
+        },
+        "kind": "record_mutation",
+        "operation_contract": {
+          "aliases": {},
+          "collection": "edges",
+          "inputs": [
+            {
+              "name": "id",
+              "nullable": null,
+              "required": true,
+              "sensitive": false,
+              "type": "string"
+            },
+            {
+              "name": "source",
+              "nullable": null,
+              "required": true,
+              "sensitive": false,
+              "type": "string"
+            },
+            {
+              "name": "destination",
+              "nullable": null,
+              "required": true,
+              "sensitive": false,
+              "type": "string"
+            },
+            {
+              "name": "capacity",
+              "nullable": null,
+              "required": true,
+              "sensitive": false,
+              "type": "integer"
+            }
+          ],
+          "kind": "create",
+          "record": "edge",
+          "related": [],
+          "select": [
+            "id"
+          ],
+          "values": {
+            "capacity": "$input.capacity",
+            "destination": "$input.destination",
+            "id": "$input.id",
+            "source": "$input.source"
+          },
+          "where": {}
+        },
+        "result_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "return": {
+          "id": "$steps.persisted.record.id"
+        },
+        "steps": [
+          {
+            "op": "require_operation_contract",
+            "version": 1
+          },
+          {
+            "as": "persisted",
+            "collection": "edges",
+            "entity": "edge",
+            "input": {
+              "capacity": "$input.capacity",
+              "destination": "$input.destination",
+              "id": "$input.id",
+              "source": "$input.source"
+            },
+            "op": "create"
+          }
+        ]
+      },
+      "method": "POST",
+      "path": "/v1/agent/edges/create",
+      "entity": "edge",
+      "collection": "edges",
+      "provider_binding": "store",
+      "title": "Create edge",
+      "intent": "Store one directed graph edge with its capacity.",
+      "risk": "low",
+      "approval": "none",
+      "input_schema": {
+        "properties": {
+          "capacity": {
+            "type": "integer"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "capacity",
+          "destination",
+          "id",
+          "source"
+        ],
+        "type": "object"
+      },
+      "output_schema": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "inputs": [
+        "capacity",
+        "destination",
+        "id",
+        "source"
+      ],
+      "outputs": [
+        "id"
+      ],
+      "side_effects": [
+        "records.create"
+      ],
+      "exports": {
+        "openapi": true,
+        "arazzo": true,
+        "mcp": true,
+        "llms_txt": true
+      }
+    },
+    {
+      "id": "find_routes",
+      "endpoint_id": "find_routes",
+      "operation_id": "find_routes",
+      "operation": "command",
+      "command": {
+        "collection": "edges",
+        "entity": "edge",
+        "kind": "record_query",
+        "return": {
+          "best_capacity": "$steps.summary.value.best_capacity",
+          "path_count": "$steps.walk.path_count",
+          "paths": "$steps.walk.paths",
+          "truncated": "$steps.walk.truncated"
+        },
+        "steps": [
+          {
+            "as": "links",
+            "collection": "edges",
+            "entity": "edge",
+            "op": "query",
+            "where": {}
+          },
+          {
+            "as": "walk",
+            "direction": "outgoing",
+            "edges": "$steps.links.items",
+            "from_field": "source",
+            "id_field": "id",
+            "max_depth": 16,
+            "max_paths": 128,
+            "op": "traverse_graph",
+            "start": "$input.start",
+            "target": "$input.end",
+            "to_field": "destination"
+          },
+          {
+            "as": "summary",
+            "op": "calculate",
+            "value": {
+              "best_capacity": {
+                "$calc": "coalesce",
+                "args": [
+                  {
+                    "$calc": "max",
+                    "args": [
+                      {
+                        "$calc": "map",
+                        "args": [
+                          "$steps.walk.paths",
+                          {
+                            "$calc": "coalesce",
+                            "args": [
+                              {
+                                "$calc": "min",
+                                "args": [
+                                  {
+                                    "$calc": "pluck",
+                                    "args": [
+                                      "$item.edges",
+                                      "capacity"
+                                    ]
+                                  }
+                                ]
+                              },
+                              0
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  0
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "method": "POST",
+      "path": "/v1/agent/edges/find_routes",
+      "entity": "edge",
+      "collection": "edges",
+      "provider_binding": "store",
+      "title": "Find routes and capacity",
+      "intent": "Find bounded directed routes and calculate the highest bottleneck capacity among the returned paths.",
+      "risk": "low",
+      "approval": "none",
+      "input_schema": {
+        "properties": {
+          "end": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "end",
+          "start"
+        ],
+        "type": "object"
+      },
+      "output_schema": {
+        "properties": {
+          "best_capacity": {
+            "type": "integer"
+          },
+          "path_count": {
+            "type": "integer"
+          },
+          "paths": {
+            "items": {},
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "inputs": [
+        "end",
+        "start"
+      ],
+      "outputs": [
+        "best_capacity",
+        "path_count",
+        "paths",
+        "truncated"
+      ],
+      "side_effects": [],
+      "exports": {
+        "openapi": true,
+        "arazzo": true,
+        "mcp": true,
+        "llms_txt": true
+      }
+    }
+  ],
+  "provider_contract": {
+    "categories": []
+  },
+  "exports": {
+    "agent_gateway_json": true,
+    "openapi_overlay": true,
+    "arazzo": true,
+    "mcp_tools": true,
+    "llms_txt": true
+  },
+  "notes": [
+    "This manifest includes SORX runtime route metadata plus SoRLa handoff context."
+  ]
+}
